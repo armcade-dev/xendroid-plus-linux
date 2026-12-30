@@ -1,0 +1,328 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Endika Gutierrez <endika@armcade.dev>
+Date: Wed, 30 Dec 2026 17:02:47 +0100
+Subject: [PATCH] Build the core as a Linux aarch64 desktop app
+
+The tree is Xenia Edge's desktop code with Android's changes on top: guard what
+only Android has, and add what the Android CMake project adds around it (frame
+generators, color filter shader). Shaders come from gen_android_spirv.py
+(XENIA_PREBUILT_SPIRV): slangc rejects some of this fork's.
+---
+ .../src/main/cpp/linux/android_cvars.cc       |  8 ++++++
+ .../src/main/cpp/linux/include/android/log.h  | 14 ++++++++++
+ emulator-core/src/main/cpp/linux/linux.cmake  | 27 +++++++++++++++++++
+ .../main/cpp/third_party/lsfg/CMakeLists.txt  |  5 +++-
+ .../src/main/cpp/xenia/CMakeLists.txt         | 15 ++++++++++-
+ .../xenia/src/xenia/app/emulator_window.cc    |  5 ++++
+ .../src/xenia/base/exception_handler_posix.cc |  4 +--
+ .../cpu/backend/a64/a64_code_cache_posix.cc   |  4 +++
+ .../xenia/src/xenia/gpu/vulkan/CMakeLists.txt |  2 +-
+ .../cpp/xenia/src/xenia/kernel/CMakeLists.txt |  3 ++-
+ .../src/xenia/kernel/xam/user_property.h      |  1 +
+ .../cpp/xenia/src/xenia/ui/CMakeLists.txt     |  7 +++++
+ .../cpp/xenia/src/xenia/ui/host_disc_swap.h   |  1 +
+ .../xenia/src/xenia/ui/vulkan/CMakeLists.txt  |  2 +-
+ .../src/xenia/ui/vulkan/vulkan_presenter.cc   |  4 +++
+ .../xenia/ui/vulkan/zerofg_completion_owner.h |  4 +++
+ 16 files changed, 99 insertions(+), 7 deletions(-)
+ create mode 100644 emulator-core/src/main/cpp/linux/android_cvars.cc
+ create mode 100644 emulator-core/src/main/cpp/linux/include/android/log.h
+ create mode 100644 emulator-core/src/main/cpp/linux/linux.cmake
+
+diff --git a/emulator-core/src/main/cpp/linux/android_cvars.cc b/emulator-core/src/main/cpp/linux/android_cvars.cc
+new file mode 100644
+index 000000000..cce4ba40a
+--- /dev/null
++++ b/emulator-core/src/main/cpp/linux/android_cvars.cc
+@@ -0,0 +1,8 @@
++// Settings the core reads and only Android sources define.
++#include "xenia/base/cvar.h"
++
++DEFINE_bool(apu_aaudio_log_stats, false, "Android only: audio statistics.",
++            "APU");
++DEFINE_bool(vulkan_force_api_1_1, false,
++            "Force the Vulkan 1.1 compatibility profile, for testing.",
++            "Vulkan");
+diff --git a/emulator-core/src/main/cpp/linux/include/android/log.h b/emulator-core/src/main/cpp/linux/include/android/log.h
+new file mode 100644
+index 000000000..e1280a35a
+--- /dev/null
++++ b/emulator-core/src/main/cpp/linux/include/android/log.h
+@@ -0,0 +1,14 @@
++// Android's log for third_party/lsfg on Linux, where its messages are dropped.
++#pragma once
++
++enum {
++  ANDROID_LOG_VERBOSE = 2,
++  ANDROID_LOG_DEBUG,
++  ANDROID_LOG_INFO,
++  ANDROID_LOG_WARN,
++  ANDROID_LOG_ERROR,
++};
++
++static inline int __android_log_print(int, const char*, const char*, ...) {
++  return 0;
++}
+diff --git a/emulator-core/src/main/cpp/linux/linux.cmake b/emulator-core/src/main/cpp/linux/linux.cmake
+new file mode 100644
+index 000000000..8f7b7e4c0
+--- /dev/null
++++ b/emulator-core/src/main/cpp/linux/linux.cmake
+@@ -0,0 +1,27 @@
++# What the Linux desktop build takes from ../CMakeLists.txt (the Android one):
++# the frame generators, the color filter shader and the settings it defines.
++set(_cpp_dir "${CMAKE_CURRENT_LIST_DIR}/..")
++
++target_sources(xenia-app PRIVATE "${CMAKE_CURRENT_LIST_DIR}/android_cvars.cc")
++
++target_sources(xenia-ui-vulkan PRIVATE "${_cpp_dir}/third_party/winfg/src/framegen.cpp")
++add_subdirectory("${_cpp_dir}/third_party/lsfg-dxbc" lsfg-dxbc)
++add_subdirectory("${_cpp_dir}/third_party/lsfg" lsfg)
++target_include_directories(xendroid-lsfg PRIVATE "${CMAKE_CURRENT_LIST_DIR}/include")
++target_link_libraries(xenia-ui-vulkan PRIVATE xendroid-lsfg)
++
++find_program(XENDROID_GLSLANG glslangValidator REQUIRED)
++set(_color_comp "${PROJECT_SOURCE_DIR}/src/xenia/ui/vulkan/shaders/xendroid_color_filter.comp")
++set(_spirv_to_header "${_cpp_dir}/../../../../tools/spirv-to-header.py")
++set(_color_dir "${CMAKE_BINARY_DIR}/color_filter")
++file(MAKE_DIRECTORY "${_color_dir}")
++add_custom_command(OUTPUT "${_color_dir}/xendroid_color_filter.inc"
++  COMMAND "${XENDROID_GLSLANG}" -V --target-env vulkan1.0
++          "${_color_comp}" -o "${_color_dir}/xendroid_color_filter.spv"
++  COMMAND "${Python3_EXECUTABLE}" "${_spirv_to_header}"
++          "${_color_dir}/xendroid_color_filter.spv"
++          "${_color_dir}/xendroid_color_filter.inc" xendroid_color_filter_spv
++  DEPENDS "${_color_comp}" "${_spirv_to_header}")
++add_custom_target(xendroid-color-shader DEPENDS "${_color_dir}/xendroid_color_filter.inc")
++add_dependencies(xenia-ui-vulkan xendroid-color-shader)
++target_include_directories(xenia-ui-vulkan PRIVATE "${_color_dir}")
+diff --git a/emulator-core/src/main/cpp/third_party/lsfg/CMakeLists.txt b/emulator-core/src/main/cpp/third_party/lsfg/CMakeLists.txt
+index 11239df57..c27cabfe1 100644
+--- a/emulator-core/src/main/cpp/third_party/lsfg/CMakeLists.txt
++++ b/emulator-core/src/main/cpp/third_party/lsfg/CMakeLists.txt
+@@ -4,7 +4,10 @@ add_library(xendroid-lsfg STATIC
+     lsfg_chain.cpp lsfg_engine.cpp lsfg_pacer.cpp lsfg_governor.cpp
+     lsfg_dll.cpp lsfg_dxbc.cpp lsfg_vkd.cpp)
+ target_include_directories(xendroid-lsfg PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+-target_link_libraries(xendroid-lsfg PRIVATE lsfg-dxbc log dl)
++target_link_libraries(xendroid-lsfg PRIVATE lsfg-dxbc dl)
++if(ANDROID)
++    target_link_libraries(xendroid-lsfg PRIVATE log)
++endif()
+ target_include_directories(xendroid-lsfg PRIVATE
+     ${CMAKE_CURRENT_SOURCE_DIR}/../../xenia/src
+     ${CMAKE_CURRENT_SOURCE_DIR}/../../xenia/third_party/Vulkan-Headers/include)
+diff --git a/emulator-core/src/main/cpp/xenia/CMakeLists.txt b/emulator-core/src/main/cpp/xenia/CMakeLists.txt
+index 7fde7d5d8..6d58c7f78 100644
+--- a/emulator-core/src/main/cpp/xenia/CMakeLists.txt
++++ b/emulator-core/src/main/cpp/xenia/CMakeLists.txt
+@@ -78,6 +78,7 @@ message(STATUS "Target architecture: XE_TARGET_AARCH64=${XE_TARGET_AARCH64} XE_T
+ option(XENIA_BUILD_TESTS "Build test suites" OFF)
+ option(XENIA_BUILD_MISC "Build misc subprojects (trace viewers, shader compiler, vfs-dump, demos)" OFF)
+ option(XENIA_ENABLE_LTO "Enable link-time optimization in Release (slow link)" ON)
++option(XENIA_PREBUILT_SPIRV "Use the SPIR-V headers made by tools/build/gen_android_spirv.py" OFF)
+ option(XENIA_ENABLE_PROFILER "Enable profiler (UI is Debug-only)" OFF)
+ option(XENIA_ENABLE_ITRACE "Enable JIT per-instruction tracing to the log (slow)" OFF)
+ option(XENIA_ENABLE_DTRACE "Enable JIT per-operation data tracing to the log (very slow)" OFF)
+@@ -398,7 +399,7 @@ else()
+     link_directories(${GTK3_LIBRARY_DIRS})
+     add_compile_options(${GTK3_CFLAGS_OTHER})
+ 
+-    link_libraries(stdc++fs dl lz4 m pthread rt)
++    link_libraries(stdc++fs dl m pthread rt)
+ 
+     # Link group so executables resolve circular static-lib deps.
+     set(CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} -Wl,--start-group")
+@@ -482,6 +483,18 @@ endif()
+ 
+ add_subdirectory(third_party)
+ 
++# On Android, ../CMakeLists.txt adds the frame generators and the color filter
++# shader around this tree. The Linux desktop build has no such parent.
++if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
++  set(ZEROFG_VULKAN_HEADERS_DIR "${PROJECT_SOURCE_DIR}/third_party/Vulkan-Headers/include")
++  set(ZEROFG_PREBUILT_SHADERS ON)
++  add_subdirectory(../zerofg zerofg EXCLUDE_FROM_ALL)
++endif()
++
+ add_subdirectory(src/xenia)
+ 
++if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
++  include(../linux/linux.cmake)
++endif()
++
+ set_property(DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR} PROPERTY VS_STARTUP_PROJECT xenia-app)
+diff --git a/emulator-core/src/main/cpp/xenia/src/xenia/app/emulator_window.cc b/emulator-core/src/main/cpp/xenia/src/xenia/app/emulator_window.cc
+index be7351628..350694495 100644
+--- a/emulator-core/src/main/cpp/xenia/src/xenia/app/emulator_window.cc
++++ b/emulator-core/src/main/cpp/xenia/src/xenia/app/emulator_window.cc
+@@ -98,10 +98,15 @@ DEFINE_int32(recent_titles_entry_amount, 10,
+              "Allows user to define how many titles is saved in list of "
+              "recently played titles.",
+              "General");
++#if XE_PLATFORM_GNU_LINUX
++// Defined in ui/window_wx.cc.
++DECLARE_bool(disable_doubleclick_fullscreen);
++#else
+ DEFINE_bool(disable_doubleclick_fullscreen, false,
+             "Allows the user to disable the behavior where a fast double-click "
+             "causes Xenia to enter fullscreen mode.",
+             "General");
++#endif
+ 
+ namespace xe {
+ namespace app {
+diff --git a/emulator-core/src/main/cpp/xenia/src/xenia/base/exception_handler_posix.cc b/emulator-core/src/main/cpp/xenia/src/xenia/base/exception_handler_posix.cc
+index b923624bc..80b1b70e2 100644
+--- a/emulator-core/src/main/cpp/xenia/src/xenia/base/exception_handler_posix.cc
++++ b/emulator-core/src/main/cpp/xenia/src/xenia/base/exception_handler_posix.cc
+@@ -326,11 +326,11 @@ static void ExceptionHandlerCallback(int signal_number, siginfo_t* signal_info,
+       const uint64_t esr_ec =
+           mcontext_esr ? ((mcontext_esr->esr >> 26) & 0b111110) : 0;
+       const uintptr_t raw_pc = static_cast<uintptr_t>(mcontext.pc);
+-      const uintptr_t untagged_pc = raw_pc & ((UINTPTR_C(1) << 48) - 1);
++      const uintptr_t untagged_pc = raw_pc & ((uintptr_t(1) << 48) - 1);
+       const uintptr_t fault_addr = reinterpret_cast<uintptr_t>(
+           signal_info ? signal_info->si_addr : nullptr);
+       const uintptr_t untagged_fault_addr =
+-          fault_addr & ((UINTPTR_C(1) << 48) - 1);
++          fault_addr & ((uintptr_t(1) << 48) - 1);
+       // For a Data Abort (EC - ESR_EL1 bits 31:26 - 0b100100 from a lower
+       // Exception Level, 0b100101 without a change in the Exception Level),
+       // bit 6 is 0 for reading from a memory location, 1 for writing to a
+diff --git a/emulator-core/src/main/cpp/xenia/src/xenia/cpu/backend/a64/a64_code_cache_posix.cc b/emulator-core/src/main/cpp/xenia/src/xenia/cpu/backend/a64/a64_code_cache_posix.cc
+index 94a9b509e..568c4dbe6 100644
+--- a/emulator-core/src/main/cpp/xenia/src/xenia/cpu/backend/a64/a64_code_cache_posix.cc
++++ b/emulator-core/src/main/cpp/xenia/src/xenia/cpu/backend/a64/a64_code_cache_posix.cc
+@@ -296,7 +296,11 @@ void PosixA64CodeCache::InitializeUnwindEntry(
+                                  generated_code_write_base_ +
+                                  generated_code_execute_base_;
+ 
++#if XE_PLATFORM_xendroid
+   uint8_t* p = eh_frame_table_;
++#else
++  uint8_t* p = unwind_entry_address;
++#endif
+   uint8_t* cie_start = p;
+ #if XE_PLATFORM_xendroid
+ 
+diff --git a/emulator-core/src/main/cpp/xenia/src/xenia/gpu/vulkan/CMakeLists.txt b/emulator-core/src/main/cpp/xenia/src/xenia/gpu/vulkan/CMakeLists.txt
+index ec4886062..ea418cf31 100644
+--- a/emulator-core/src/main/cpp/xenia/src/xenia/gpu/vulkan/CMakeLists.txt
++++ b/emulator-core/src/main/cpp/xenia/src/xenia/gpu/vulkan/CMakeLists.txt
+@@ -11,7 +11,7 @@ endif()
+ # (and slangc for .slang sources), which can't run in the arm64 NDK cross-build.
+ # Skip shader regeneration on Android and consume the committed SPIR-V bytecode headers
+ # under gpu/shaders/bytecode/vulkan_spirv/. See REBASE_EDGE_REPORT.md (build phase).
+-if(NOT ANDROID)
++if(NOT ANDROID AND NOT XENIA_PREBUILT_SPIRV)
+   xe_shader_rules_spirv(xenia-gpu-vulkan ${CMAKE_CURRENT_SOURCE_DIR}/../shaders)
+   xe_shader_rules_slang(xenia-gpu-vulkan ${CMAKE_CURRENT_SOURCE_DIR}/../shaders
+                         TARGET spirv)
+diff --git a/emulator-core/src/main/cpp/xenia/src/xenia/kernel/CMakeLists.txt b/emulator-core/src/main/cpp/xenia/src/xenia/kernel/CMakeLists.txt
+index 89d1d1bd8..9c5d834dd 100644
+--- a/emulator-core/src/main/cpp/xenia/src/xenia/kernel/CMakeLists.txt
++++ b/emulator-core/src/main/cpp/xenia/src/xenia/kernel/CMakeLists.txt
+@@ -1,6 +1,7 @@
+ add_library(xenia-kernel STATIC)
+ xe_platform_sources(xenia-kernel ${CMAKE_CURRENT_SOURCE_DIR} RECURSIVE)
+-if(ANDROID)
++# Both have a non-Android implementation the rest of the kernel relies on.
++if(ANDROID OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
+   target_sources(xenia-kernel PRIVATE
+     util/http_client_android.h
+     util/http_client_android.cc
+diff --git a/emulator-core/src/main/cpp/xenia/src/xenia/kernel/xam/user_property.h b/emulator-core/src/main/cpp/xenia/src/xenia/kernel/xam/user_property.h
+index 8c9090d56..01a5df458 100644
+--- a/emulator-core/src/main/cpp/xenia/src/xenia/kernel/xam/user_property.h
++++ b/emulator-core/src/main/cpp/xenia/src/xenia/kernel/xam/user_property.h
+@@ -10,6 +10,7 @@
+ #ifndef XENIA_KERNEL_XAM_USER_PROPERTY_H_
+ #define XENIA_KERNEL_XAM_USER_PROPERTY_H_
+ 
++#include <optional>
+ #include <variant>
+ 
+ #include "xenia/kernel/xam/user_data.h"
+diff --git a/emulator-core/src/main/cpp/xenia/src/xenia/ui/CMakeLists.txt b/emulator-core/src/main/cpp/xenia/src/xenia/ui/CMakeLists.txt
+index 4a8bc46a4..41073c313 100644
+--- a/emulator-core/src/main/cpp/xenia/src/xenia/ui/CMakeLists.txt
++++ b/emulator-core/src/main/cpp/xenia/src/xenia/ui/CMakeLists.txt
+@@ -25,6 +25,13 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Android")
+   )
+   list(APPEND _ui_exclude ${_wx_exclude})
+ endif()
++if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
++  # Both drive Xenia Edge's EmulatorWindow, which XenDroid does not have.
++  list(APPEND _ui_exclude
++    "${CMAKE_CURRENT_SOURCE_DIR}/imgui_postprocessing_dialog.cc"
++    "${CMAKE_CURRENT_SOURCE_DIR}/game_list_panel_wx.cc"
++  )
++endif()
+ get_target_property(_ui_srcs xenia-ui SOURCES)
+ if(_ui_exclude AND _ui_srcs)
+   list(REMOVE_ITEM _ui_srcs ${_ui_exclude})
+diff --git a/emulator-core/src/main/cpp/xenia/src/xenia/ui/host_disc_swap.h b/emulator-core/src/main/cpp/xenia/src/xenia/ui/host_disc_swap.h
+index 8275733d8..6f9dae9f8 100644
+--- a/emulator-core/src/main/cpp/xenia/src/xenia/ui/host_disc_swap.h
++++ b/emulator-core/src/main/cpp/xenia/src/xenia/ui/host_disc_swap.h
+@@ -3,6 +3,7 @@
+ #ifndef XENIA_UI_HOST_DISC_SWAP_H_
+ #define XENIA_UI_HOST_DISC_SWAP_H_
+ 
++#include <cstdint>
+ #include <functional>
+ #include <string>
+ #include <vector>
+diff --git a/emulator-core/src/main/cpp/xenia/src/xenia/ui/vulkan/CMakeLists.txt b/emulator-core/src/main/cpp/xenia/src/xenia/ui/vulkan/CMakeLists.txt
+index 45eeae8a8..e650536ce 100644
+--- a/emulator-core/src/main/cpp/xenia/src/xenia/ui/vulkan/CMakeLists.txt
++++ b/emulator-core/src/main/cpp/xenia/src/xenia/ui/vulkan/CMakeLists.txt
+@@ -15,7 +15,7 @@ target_sources(xenia-ui-vulkan PRIVATE
+ target_include_directories(xenia-ui-vulkan PRIVATE ${PROJECT_SOURCE_DIR}/..)
+ target_link_libraries(xenia-ui-vulkan PRIVATE zerofg::zerofg)
+ # XenDroid (Android): skip shader regeneration on Android (see gpu/vulkan/CMakeLists.txt).
+-if(NOT ANDROID)
++if(NOT ANDROID AND NOT XENIA_PREBUILT_SPIRV)
+   xe_shader_rules_spirv(xenia-ui-vulkan ${CMAKE_CURRENT_SOURCE_DIR}/../shaders)
+   xe_shader_rules_slang(xenia-ui-vulkan ${CMAKE_CURRENT_SOURCE_DIR}/../shaders
+                         TARGET spirv)
+diff --git a/emulator-core/src/main/cpp/xenia/src/xenia/ui/vulkan/vulkan_presenter.cc b/emulator-core/src/main/cpp/xenia/src/xenia/ui/vulkan/vulkan_presenter.cc
+index b439ee080..439943a00 100644
+--- a/emulator-core/src/main/cpp/xenia/src/xenia/ui/vulkan/vulkan_presenter.cc
++++ b/emulator-core/src/main/cpp/xenia/src/xenia/ui/vulkan/vulkan_presenter.cc
+@@ -6240,8 +6240,12 @@ bool VulkanPresenter::ProcessZeroFGPost(
+   fd_info.semaphore = job.acquire_semaphore;
+   fd_info.handleType = VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT;
+   const uint64_t export_begin_ns = GetZeroFGMonotonicTimeNs();
++#if XE_PLATFORM_ANDROID || XE_PLATFORM_xendroid
+   const VkResult export_result = ZeroFGDevice()->vkGetSemaphoreFdKHR()(
+       device, &fd_info, &result.acquire_fence_fd);
++#else
++  const VkResult export_result = VK_ERROR_EXTENSION_NOT_PRESENT;
++#endif
+   result.export_host_ns = GetZeroFGMonotonicTimeNs() - export_begin_ns;
+   if (export_result != VK_SUCCESS) {
+     return fail_vk(PostFailureStage::kAcquireFenceExport, export_result);
+diff --git a/emulator-core/src/main/cpp/xenia/src/xenia/ui/vulkan/zerofg_completion_owner.h b/emulator-core/src/main/cpp/xenia/src/xenia/ui/vulkan/zerofg_completion_owner.h
+index 2b5a36a2a..4067d6d73 100644
+--- a/emulator-core/src/main/cpp/xenia/src/xenia/ui/vulkan/zerofg_completion_owner.h
++++ b/emulator-core/src/main/cpp/xenia/src/xenia/ui/vulkan/zerofg_completion_owner.h
+@@ -200,6 +200,7 @@ class ZeroFGCompletionOwner {
+   // signaled (the driver may answer so when the work finished before the
+   // export, as Mali does): this occupancy is complete, with nothing to poll.
+   bool ExportSyncFd(const VulkanDevice* vulkan_device) {
++#if XE_PLATFORM_ANDROID || XE_PLATFORM_xendroid
+     CloseSyncFd();
+     VkSemaphoreGetFdInfoKHR fd_info = {
+         VK_STRUCTURE_TYPE_SEMAPHORE_GET_FD_INFO_KHR};
+@@ -224,6 +225,9 @@ class ZeroFGCompletionOwner {
+     sync_fd_fallback_ = true;
+     sync_fd_recreate_pending_ = true;
+     return false;
++#else
++    return false;
++#endif
+   }
+ 
+   // No sync_fd for this occupancy: it is observed through the timeline.

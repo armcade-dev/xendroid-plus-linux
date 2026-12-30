@@ -1,0 +1,53 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Endika Gutierrez <endika@armcade.dev>
+Date: Wed, 30 Dec 2026 17:02:47 +0100
+Subject: [PATCH] Mark the About dialog as Armcade's unofficial Linux build
+
+And say where its exact source is, as the AGPL asks.
+---
+ .../xenia/src/xenia/app/emulator_window.cc    | 25 +++++++++++++++++--
+ 1 file changed, 23 insertions(+), 2 deletions(-)
+
+diff --git a/emulator-core/src/main/cpp/xenia/src/xenia/app/emulator_window.cc b/emulator-core/src/main/cpp/xenia/src/xenia/app/emulator_window.cc
+index 350694495..a0f250ead 100644
+--- a/emulator-core/src/main/cpp/xenia/src/xenia/app/emulator_window.cc
++++ b/emulator-core/src/main/cpp/xenia/src/xenia/app/emulator_window.cc
+@@ -51,6 +51,10 @@
+ 
+ #include "version.h"
+ 
++#if XE_PLATFORM_GNU_LINUX
++#include <wx/msgdlg.h>
++#endif
++
+ DECLARE_bool(debug);
+ 
+ DECLARE_string(hid);
+@@ -425,8 +429,25 @@ bool EmulatorWindow::Initialize() {
+         }));
+     help_menu->AddChild(MenuItem::Create(MenuItem::Type::kSeparator));
+     help_menu->AddChild(MenuItem::Create(
+-        MenuItem::Type::kString, "&About...",
+-        []() { LaunchWebBrowser("https://xenia.jp/about/"); }));
++        MenuItem::Type::kString, "&About...", []() {
++#if XE_PLATFORM_GNU_LINUX
++          wxMessageBox(
++              "Xendroid+ " XE_BUILD_BRANCH " (" XE_BUILD_DATE
++              "), an Xbox 360 emulator based on Xenia.\n\n"
++              "Unofficial Linux aarch64 build by Armcade. Report problems at\n"
++              "https://github.com/armcade-dev/xendroid-plus-linux/issues\n"
++              "and not to Xendroid+ or Xenia.\n\n"
++              "Free software under the GNU AGPL 3.0, without warranty. The "
++              "source of this build is\n"
++              "https://github.com/phforner0/Xendroid-Plus/tree/" XE_BUILD_COMMIT
++              "\n"
++              "with the patches and build script of the same release at\n"
++              "https://github.com/armcade-dev/xendroid-plus-linux/releases",
++              "About Xendroid+", wxOK | wxICON_INFORMATION);
++#else
++          LaunchWebBrowser("https://xenia.jp/about/");
++#endif
++        }));
+   }
+   main_menu->AddChild(std::move(help_menu));
+ 
