@@ -1,0 +1,155 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Endika Gutierrez <endika@armcade.dev>
+Date: Wed, 30 Dec 2026 17:02:47 +0100
+Subject: [PATCH] Detect Turnip and set its debug flags on Linux
+
+The Turnip quirks and settings only existed on Android, so on Linux games lost
+the driver workarounds their quirks ask for. The GPU comes from the Vulkan
+device's properties; TU_DEBUG and IR3_SHADER_DEBUG from the environment win.
+---
+ .../main/cpp/xenia/src/xenia/game_quirks.cc   | 15 ++++++--
+ .../xenia/gpu/vulkan/vulkan_pipeline_cache.cc | 14 ++++++--
+ .../src/xenia/ui/vulkan/vulkan_instance.cc    | 36 +++++++++++++++++++
+ 3 files changed, 59 insertions(+), 6 deletions(-)
+
+diff --git a/emulator-core/src/main/cpp/xenia/src/xenia/game_quirks.cc b/emulator-core/src/main/cpp/xenia/src/xenia/game_quirks.cc
+index 7ef80228b..7f0a92d0f 100644
+--- a/emulator-core/src/main/cpp/xenia/src/xenia/game_quirks.cc
++++ b/emulator-core/src/main/cpp/xenia/src/xenia/game_quirks.cc
+@@ -42,7 +42,10 @@ bool IsTurnipAdreno750OrNewer() {
+          model, source, result);
+   return result;
+ #else
+-  return false;
++  // Known once the Vulkan device exists; ApplyDeferredHostQuirks runs then.
++  return GetRecordedVulkanDriverKind() ==
++             RecordedVulkanDriverKind::kMesaTurnip &&
++         IsAdreno750OrNewerModel(GetRecordedVulkanAdrenoModel());
+ #endif
+ }
+ 
+@@ -748,6 +751,11 @@ static const Quirk kQuirks[] = {
+      IsQualcommProprietaryDriver},
+ };
+ 
++// ApplyOne checks the host for this one itself, with no host_condition.
++static bool IsTextureLoadToImage(const Quirk& quirk) {
++  return std::strcmp(quirk.cvar, "vulkan_texture_load_to_image") == 0;
++}
++
+ // Same path/priority as a per-game config file.
+ static bool ApplyOne(const Quirk& quirk) {
+   if (!cvar::ConfigVars) {
+@@ -756,7 +764,7 @@ static bool ApplyOne(const Quirk& quirk) {
+   if (quirk.host_condition && !quirk.host_condition()) {
+     return false;
+   }
+-  if (std::strcmp(quirk.cvar, "vulkan_texture_load_to_image") == 0 &&
++  if (IsTextureLoadToImage(quirk) &&
+       std::holds_alternative<bool>(quirk.value) && std::get<bool>(quirk.value) &&
+       !IsTurnipAdreno750OrNewer()) {
+     XELOGI("Skipping game quirk '{}' for {:08X}: preserving AFBC/UBWC outside "
+@@ -827,7 +835,8 @@ size_t ApplyDeferredHostQuirks() {
+   }
+   size_t applied = 0;
+   for (const auto& quirk : kQuirks) {
+-    if (quirk.title_id != title_id || !quirk.host_condition) {
++    if (quirk.title_id != title_id ||
++        (!quirk.host_condition && !IsTextureLoadToImage(quirk))) {
+       continue;
+     }
+     if (user_keys.count(quirk.cvar) > 0) {
+diff --git a/emulator-core/src/main/cpp/xenia/src/xenia/gpu/vulkan/vulkan_pipeline_cache.cc b/emulator-core/src/main/cpp/xenia/src/xenia/gpu/vulkan/vulkan_pipeline_cache.cc
+index aa4364f9a..d2905cfa9 100644
+--- a/emulator-core/src/main/cpp/xenia/src/xenia/gpu/vulkan/vulkan_pipeline_cache.cc
++++ b/emulator-core/src/main/cpp/xenia/src/xenia/gpu/vulkan/vulkan_pipeline_cache.cc
+@@ -14,6 +14,7 @@
+ #include <cctype>
+ #include <chrono>
+ #include <cstdint>
++#include <cstdlib>
+ #include <cstring>
+ #include <set>
+ #include <string>
+@@ -4825,10 +4826,17 @@ void VulkanPipelineCache::InitializeShaderStorage(
+   // own file - a driver may return cached binaries by the shader alone.
+   std::string vk_pipeline_cache_name =
+       fmt::format("{:08X}", shader_storage_title_id_);
+-#if XE_PLATFORM_xendroid || XE_PLATFORM_ANDROID
+-  if (!cvars::ir3_debug.empty()) {
++#if XE_PLATFORM_xendroid || XE_PLATFORM_ANDROID || XE_PLATFORM_GNU_LINUX
++#if XE_PLATFORM_GNU_LINUX
++  // The environment holds what the driver got (see vulkan_instance.cc).
++  const char* const ir3_debug_env = std::getenv("IR3_SHADER_DEBUG");
++  const std::string ir3_debug = ir3_debug_env ? ir3_debug_env : "";
++#else
++  const std::string& ir3_debug = cvars::ir3_debug;
++#endif
++  if (!ir3_debug.empty()) {
+     vk_pipeline_cache_name += '.';
+-    for (char c : cvars::ir3_debug) {
++    for (char c : ir3_debug) {
+       vk_pipeline_cache_name += std::isalnum(static_cast<unsigned char>(c))
+                                     ? c
+                                     : '_';
+diff --git a/emulator-core/src/main/cpp/xenia/src/xenia/ui/vulkan/vulkan_instance.cc b/emulator-core/src/main/cpp/xenia/src/xenia/ui/vulkan/vulkan_instance.cc
+index b59f316b8..448365969 100644
+--- a/emulator-core/src/main/cpp/xenia/src/xenia/ui/vulkan/vulkan_instance.cc
++++ b/emulator-core/src/main/cpp/xenia/src/xenia/ui/vulkan/vulkan_instance.cc
+@@ -209,6 +209,19 @@ DEFINE_string(
+     "property override: debug.xendroid.turnip_autotune_algo. Does not change "
+     "turnip_debug='sysmem' default.",
+     "Vulkan");
++#elif XE_PLATFORM_GNU_LINUX
++DEFINE_string(
++    turnip_debug, "sysmem",
++    "TU_DEBUG flags for the Turnip (Mesa) Vulkan driver, comma-separated. "
++    "'sysmem' forces untiled rendering, which avoids artifacts and GPU hangs. "
++    "Other drivers ignore it. A TU_DEBUG in the environment wins.",
++    "Vulkan");
++DEFINE_string(
++    ir3_debug, "noearlypreamble",
++    "IR3_SHADER_DEBUG flags for the Turnip shader compiler, comma-separated. "
++    "'noearlypreamble' saves GPU time on every small draw. Other drivers "
++    "ignore it. An IR3_SHADER_DEBUG in the environment wins.",
++    "Vulkan");
+ #endif
+ 
+ DEFINE_bool(
+@@ -241,6 +254,26 @@ namespace xe {
+ namespace ui {
+ namespace vulkan {
+ 
++#if XE_PLATFORM_GNU_LINUX
++namespace {
++// Gives the driver a setting through its environment variable. A value the user
++// put there wins; one set here for an earlier title is replaced.
++void SetDriverEnvironment(const char* name, const std::string& value) {
++  static std::unordered_map<std::string, bool> set_by_user;
++  const bool by_user =
++      set_by_user.try_emplace(name, std::getenv(name) != nullptr).first->second;
++  if (by_user) {
++    XELOGI("Keeping {}={} from the environment", name, std::getenv(name));
++  } else if (value.empty()) {
++    unsetenv(name);
++  } else {
++    setenv(name, value.c_str(), 1);
++    XELOGI("Set {}={} for the Turnip Vulkan driver", name, value);
++  }
++}
++}  // namespace
++#endif
++
+ #if XE_PLATFORM_ANDROID || XE_PLATFORM_xendroid
+ namespace {
+ // Set once the custom driver path has made the first request.
+@@ -477,6 +510,9 @@ std::unique_ptr<VulkanInstance> VulkanInstance::CreateOnRoute(
+   const char* const loader_library_name = "libvulkan.so";
+ #else
+   const char* const loader_library_name = "libvulkan.so.1";
++  // Turnip reads both at vkCreateInstance.
++  SetDriverEnvironment("TU_DEBUG", cvars::turnip_debug);
++  SetDriverEnvironment("IR3_SHADER_DEBUG", cvars::ir3_debug);
+ #endif
+ #if XE_PLATFORM_ANDROID||XE_PLATFORM_xendroid
+     // Turnip reads TU_DEBUG from the environment at vkCreateInstance, so set it
