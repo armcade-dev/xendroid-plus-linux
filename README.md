@@ -26,8 +26,10 @@ latest one at build time.
 | `0003-about-unofficial-build` | The About dialog says whose build this is and where its source is |
 
 [`build.yml`](.github/workflows/build.yml) runs it on an arm64 runner for upstream's latest stable version (no
-previews), or the one given, and keeps the AppImage as an artifact of the run. It is only published here, under the
-same tag, when asked: Actions → Build → Run workflow, with `publish`. A patch that no longer applies fails the build.
+previews), or the one given, and keeps the AppImage as an artifact of the run. Every day it looks for a new version
+upstream, builds it and releases it here under the same tag, without a test on a device. A patch that no longer applies
+fails the build: nothing is released until it is fixed. To build a version again: Actions → Build → Run workflow, with
+`publish` to replace its release.
 
 The AppImages need glibc 2.35, GCC 13's libstdc++ and an ARMv8.2-A CPU (Snapdragon 845 and later, RK3588): as our Xenia
 Edge builds, they take libstdc++, X11 and the Vulkan driver from the system.
